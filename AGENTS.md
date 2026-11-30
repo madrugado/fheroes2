@@ -1981,6 +1981,15 @@ Expected event types: `session_start`, `turn_start`, `hero_target`, `visit`, `ba
   (`logs/grpo3enr.sh`, log `logs/grpo3enr_train.log`). Gotchas hit: a hand-written echo agent must use a byte-level
   line reader and reply `{"op":"skip"}` (a buffered `for line in sys.stdin` starves the engine into the 60s
   watchdog), and the server build needs `--target fheroes2` without rl_env (no msgfmt in the venv PATH).
+- **grpo3enr first verdict (2026-11-30, `logs/dk_check_2on2.sh`, 96 fresh pairs 70301-70324 x 4 colors of 2_on_2
+  after epoch 10, joint battles).** SFT build imitation is a flat 1.000 (the enrichment made the rule
+  representable), but the games got WORSE: d_k -0.625 (clip -0.513), **d_str -1864 [-2607, -632]** (clip +125,
+  parity), outcome -0.354 with sign_test_p 0.019, better/worse 16/39. The enriched GRPO did not convert the
+  knowledge into behaviour in ~10 epochs and cost some army. User decision "let it play": no intervention, the
+  next same-protocol checkpoint is armed after epoch 20 (`logs/dk_check_e20.sh`, seeds 70401-70424, summary in
+  `rl/data/dk_check_enr_e20/dk_summary.txt`, all three points in one line). If e20 does not beat the clip
+  baseline, the day-resolved castle credit (the castle-aware critic, value-data --reward-castles 1.0
+  --value-scale 10 + values --scale 10) is the prepared next lever — the code has been in place since 11-21.
 - Server-local state committed (`9d83a5042`: the running grpo3's full view fix + values follower + diag tooling —
   the laptop's `21e34637c` was a subset of it and was rebased away); git unified across laptop/server via github.
 - **Disk cleanup (2026-11-21, user request):** 48 superseded checkpoints (39 GB) + old run data (jolt2-7, mine2/3
