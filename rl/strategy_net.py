@@ -33,6 +33,7 @@ from itertools import islice
 
 sys.path.insert( 0, os.path.dirname( os.path.abspath( __file__ ) ) )
 
+from castle_position import position_features, route_features, sector_features  # noqa: E402
 from strategy_model import MAX_OBJ_VOCAB, context_features, label_score, option_features, options_of  # noqa: E402
 from strategy_policies import NOTHING  # noqa: E402
 import encoding as enc  # noqa: E402
@@ -219,6 +220,8 @@ def _option_features( kind: str, event: dict, context: dict | None, option, inde
         extra = build_priority_features( event, option )
     elif kind == "target":
         extra = target_map_features( option, context )
+        if os.getenv( "FHEROES2_SPATIAL_FEATURES" ) == "1":
+            extra += route_features( event, option, context or {} )
     features = _pad( option_features( kind, event, context, option, index, obj_vocab ) + extra )
     if view == "student":
         for column in STUDENT_HIDDEN.get( kind, () ):
@@ -284,8 +287,12 @@ def context_token_features( event: dict, context: dict | None ) -> list[float]:
     ctx = context or {}
     res = list( ctx.get( "res" ) or event.get( "res" ) or [0] * 7 )
     weekday = int( ctx.get( "wd" ) or 0 )
+    spatial = os.getenv( "FHEROES2_SPATIAL_FEATURES" ) == "1"
+    defense = os.getenv( "FHEROES2_CASTLE_FEATURES" ) == "1"
     return ( context_features( event, context ) + [1.0 if weekday == d else 0.0 for d in range( 1, 8 )]
-             + [float( ctx.get( "wk" ) or 0 ) / 4.0] + [math.log1p( max( float( r ), 0.0 ) ) for r in res] )
+             + [float( ctx.get( "wk" ) or 0 ) / 4.0] + [math.log1p( max( float( r ), 0.0 ) ) for r in res]
+             + ( position_features( ctx ) if defense else [0.0] * ( 8 if spatial else 0 ) )
+             + ( sector_features( ctx ) if spatial else [] ) )
 
 
 def day_token( context: dict ) -> list[float]:

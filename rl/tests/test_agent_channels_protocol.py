@@ -17,6 +17,7 @@ import pytest
 sys.path.insert( 0, os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), ".." ) )
 
 from battle_agent import DEFAULT_MAX_BATTLE_TURNS, _LineReader  # noqa: E402
+from engine_bridge import headless_env  # noqa: E402
 from game_agent import GameAgent  # noqa: E402
 from strategy_policies import TempoPolicy  # noqa: E402
 
@@ -33,7 +34,7 @@ pytestmark = pytest.mark.skipif( not os.path.exists( BINARY ), reason="fheroes2 
 
 
 def test_dead_agent_gets_one_query_per_channel_then_builtin_ai_plays_on():
-    env = dict( os.environ )
+    env = headless_env( dict( os.environ ) )
     env.update( {
         "FHEROES2_STRATEGY_SERVER": "1",
         "FHEROES2_BATTLE_AGENT": "1",
@@ -100,7 +101,7 @@ def test_game_survives_the_agent_process_dying():
     """The agent process exits (both pipe ends closed) after the first event: the engine must
     finish the game on the built-in AI instead of being killed by SIGPIPE on the next write
     (regression: exit code -13)."""
-    env = dict( os.environ )
+    env = headless_env( dict( os.environ ) )
     env.update( {
         "FHEROES2_STRATEGY_SERVER": "1",
         "FHEROES2_BATTLE_AGENT": "1",

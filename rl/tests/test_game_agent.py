@@ -24,6 +24,7 @@ def make_agent( script, strategy_policy, battle_policy="planner" ):
     agent.strategy_policy = strategy_policy
     agent._strategy_records = []
     agent._on_strategy_record = None
+    agent.on_position = None
     return agent
 
 

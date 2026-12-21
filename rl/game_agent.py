@@ -36,9 +36,10 @@ from strategy_policies import DEFAULT_MODEL, STRATEGIC_QUERIES, STRATEGY_POLICIE
 class GameAgent( BattleAgentRunner ):
     """BattleAgentRunner that also serves the strategic decision channel."""
 
-    def __init__( self, strategy_policy, extra_env: dict | None = None, **kwargs ):
+    def __init__( self, strategy_policy, extra_env: dict | None = None, on_position=None, **kwargs ):
         super().__init__( extra_env=dict( extra_env or {}, FHEROES2_STRATEGY_SERVER="1" ), **kwargs )
         self.strategy_policy = strategy_policy
+        self.on_position = on_position
         self._strategy_records: list[dict] = []
         self._on_strategy_record = None
 
@@ -49,6 +50,11 @@ class GameAgent( BattleAgentRunner ):
 
     def _handle_event( self, ev: dict ) -> bool:
         kind = ev.get( "ev" )
+        if self.on_position is not None:
+            if kind == "turn_context":
+                self.on_position( ev )
+            elif kind in STRATEGIC_QUERIES and ev.get( "now" ):
+                self.on_position( {**ev["now"], "p": ev["p"], "t": ev["t"]} )
         if kind == "turn_context":
             if hasattr( self.strategy_policy, "observe_turn" ):
                 self.strategy_policy.observe_turn( ev )

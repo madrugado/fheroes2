@@ -470,23 +470,21 @@ def game_castles( game: dict ) -> int:
 def game_reward( game: dict, castles_k: float = 0.0 ) -> float:
     """The game's reward with the castle term (`--reward-castles`, 2026-11-21): the collector reward (hero log2
     units, higher = better) plus `castles_k * log2(1 + castles)` — bounded and diminishing so the outcome stays
-    dominant (one castle ~ a doubled army at k=1, three ~ 4x). The actor's current critic is hero-only:
-    group_records adds the castle signal separately from the day advantages."""
+    dominant (one castle ~ a doubled army at k=1, three ~ 4x). The critic may predict this combined reward or just the hero term."""
     return game["reward"] + castles_k * math.log2( 1.0 + game_castles( game ) )
 
 
 def group_records( group: dict, eps: float = 0.3, values: list[list[float]] | None = None, lam: float = 1.0,
                    aux_weight: float = 0.0, aux: dict[str, float] | None = None, default_view: str = "full",
-                   castles_k: float = 0.0, *, compact_history: bool = False ) -> list[dict]:
+                   castles_k: float = 0.0, *, compact_history: bool = False, castle_critic: bool = False ) -> list[dict]:
     """The GRPO records of one group: every sampled answer of game k with A_k = (R_k - mean) / (std + eps) and the
     history it was given in (`train_strategy_net` pg format: "adv" {option: advantage}). With `values` (per game the
     critic's value at the start of every day, `values` subcommand) an answer gets the advantage of its day instead
     (day_advantages / (std + eps)). With `aux` weights and `aux_weight` > 0 the intermediate-events advantage
     (aux_advantages, idea 4) is ADDED to every non-eps answer's advantage — auxiliary only, never the main reward;
     baked together here, so a weight change takes effect at the next refresh and the records carry one "adv".
-    `castles_k` adds the castle term to the rewards (game_reward): the critic's values stay hero-only until a
-    castle-aware critic is trained, so the castle part arrives with whole-game timing — the advantage of every
-    answer of a game is shifted by castles_k * (log2(1+k) - mean) / (std + eps)."""
+    With castle_critic the terminal reward and the daily predictions include the same castle term.
+    Legacy hero-only predictions receive the centred castle bonus separately on every day."""
     rewards = [game_reward( g, castles_k ) for g in group["games"]]
     if len( rewards ) < 2:
         return []
@@ -495,14 +493,14 @@ def group_records( group: dict, eps: float = 0.3, values: list[list[float]] | No
     mean, spread = statistics.fmean( rewards ), statistics.pstdev( rewards )
     if spread < 1e-9:
         return []  # every game of the group scored the same: no signal
-    hero_rewards = [g["reward"] for g in group["games"]]
-    hero_mean = statistics.fmean( hero_rewards )
-    by_day = day_advantages( hero_rewards, values, lam ) if values is not None else None
+    critic_rewards = rewards if castle_critic else [g["reward"] for g in group["games"]]
+    critic_mean = statistics.fmean( critic_rewards )
+    by_day = day_advantages( critic_rewards, values, lam ) if values is not None else None
     aux_adv = aux_advantages( group["games"], aux, lam, eps ) if aux and aux_weight > 0 else None
     records = []
     for number, game in enumerate( group["games"] ):
         advantage = ( rewards[number] - mean ) / ( spread + eps )
-        castle_advantage = ( rewards[number] - mean ) - ( hero_rewards[number] - hero_mean )
+        castle_advantage = ( rewards[number] - mean ) - ( critic_rewards[number] - critic_mean )
         days = game["days"]
         previous: list[dict] = []
         for answer in game["answers"]:
@@ -592,7 +590,11 @@ def compute_values( args ) -> None:
     done = set()
     if os.path.exists( args.out ):  # resume
         with open( args.out ) as f:
-            done = {tuple( json.loads( line )["key"] ) for line in f if line.strip()}
+            for line in f:
+                if line.strip():
+                    row = json.loads( line )
+                    check_critic_reward( row, args.reward_castles )
+                    done.add( tuple( row["key"] ) )
     started, count = time.time(), 0
     offsets = {path: 0 for path in args.data}
     with open( args.out, "a" ) as out, precision:
@@ -617,7 +619,7 @@ def compute_values( args ) -> None:
                         continue
                     day_values = game_day_values( model, group["games"], obj_vocab, args.scale, args.batch,
                                                   group.get( "view", "full" ) )
-                    out.write( json.dumps( {"key": list( key ), "values": [[round( v, 4 ) for v in g] for g in day_values]},
+                    out.write( json.dumps( {"key": list( key ), "reward_castles": args.reward_castles, "values": [[round( v, 4 ) for v in g] for g in day_values]},
                                            separators=( ",", ":" ) ) + "\n" )
                     out.flush()
                     done.add( key )
@@ -628,7 +630,13 @@ def compute_values( args ) -> None:
             time.sleep( args.follow )  # --follow: wait for the collectors' next groups
 
 
-def read_new_values( paths: list[str], offsets: dict, table: dict ) -> int:
+def check_critic_reward( row: dict, expected: float ) -> None:
+    actual = row.get( "reward_castles", 0.0 )
+    if actual != expected:
+        raise ValueError( f"critic castle weight {actual} differs from expected {expected} for {row['key']}" )
+
+
+def read_new_values( paths: list[str], offsets: dict, table: dict, expected_castles: float = 0.0 ) -> int:
     """Adds the complete lines written to `values` files since `offsets` (per path, bytes; updated) to `table`
     ({key: per game the day values}); a missing file counts as empty. Returns the number of rows added."""
     added = 0
@@ -646,12 +654,13 @@ def read_new_values( paths: list[str], offsets: dict, table: dict ) -> int:
         for line in chunk[:end].splitlines():
             if line.strip():
                 row = json.loads( line )
+                check_critic_reward( row, expected_castles )
                 table[tuple( row["key"] )] = row["values"]
                 added += 1
     return added
 
 
-def load_values( paths: list[str] ) -> dict:
+def load_values( paths: list[str], expected_castles: float = 0.0 ) -> dict:
     """{(map, seed, color): per game the day values} of `values` files."""
     table = {}
     for path in paths:
@@ -659,6 +668,7 @@ def load_values( paths: list[str] ) -> dict:
             for line in f:
                 if line.strip():
                     row = json.loads( line )
+                    check_critic_reward( row, expected_castles )
                     table[tuple( row["key"] )] = row["values"]
     return table
 
@@ -745,6 +755,7 @@ def main() -> None:
     v = sub.add_parser( "values" )
     v.add_argument( "--model", required=True, help="the frozen critic (a unified checkpoint with a trained strategic value head)" )
     v.add_argument( "--data", nargs="+", required=True, help="collect files" )
+    v.add_argument( "--reward-castles", type=float, default=0.0, help="castle weight used to train this critic, recorded with predictions" )
     v.add_argument( "--scale", type=float, required=True, help="value head output -> hero-equivalent units (the --value-scale it was "
                     "trained with: 3 for critics of the old hero range, 6 for the current one)" )
     v.add_argument( "--batch", type=int, default=32 )

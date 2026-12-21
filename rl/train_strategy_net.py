@@ -240,6 +240,25 @@ def option_log_probs( model, records: list[dict], obj_vocab: list[int] ) -> torc
     return ss.log_softmax( logits, dim=1 )
 
 
+def search_nll( log_probs, records, temperature ):
+    """Match relative probabilities only among the options actually evaluated by search."""
+    if not math.isfinite( temperature ) or temperature <= 0:
+        raise ValueError( "invalid search temperature" )
+    losses = []
+    for row, record in zip( log_probs, records ):
+        scores = record["search"]["scores"]
+        indexes = [int( i ) for i in scores]
+        if len( set( indexes ) ) < 2 or min( indexes ) < 0 or max( indexes ) >= len( row ):
+            raise ValueError( "invalid search options" )
+        logits = row[indexes].float()
+        values = torch.tensor( list( scores.values() ), dtype=torch.float32, device=row.device )
+        if ( logits <= -1e8 ).any() or not torch.isfinite( values ).all():
+            raise ValueError( "invalid search scores or padded option" )
+        target = torch.softmax( ( values - values.max() ) / temperature, dim=0 )
+        losses.append( -( target * F.log_softmax( logits, dim=0 ) ).sum() )
+    return torch.stack( losses ).mean()
+
+
 def smoothed_nll( log_probs: torch.Tensor, targets: list[int], smoothing: float ) -> torch.Tensor:
     """Cross-entropy with label smoothing spread over each query's REAL options (padding excluded)."""
     target = torch.tensor( targets, device=log_probs.device )
@@ -490,6 +509,26 @@ def sft_breakdown( model, records: list[dict], obj_vocab: list[int], batch: int,
     return report
 
 
+def student_skips( records: list[dict], picks: list[int] ) -> dict:
+    """Compare explicit no-op rates on the same held-out student decisions with a known default."""
+    from strategy_net import builtin_option, query_options
+
+    counts = {}
+    for record, pick in zip( records, picks ):
+        kind, event = record["kind"], record["event"]
+        if record.get( "view" ) != "student" or kind not in ( "build", "hire" ) or "bi" not in event or not event.get( "cands" ):
+            continue
+        options = query_options( kind, event, "student" )
+        default = builtin_option( kind, options, event )
+        if default is None:
+            continue
+        row = counts.setdefault( kind, {"n": 0, "student": 0, "builtin": 0} )
+        row["n"] += 1
+        row["student"] += int( pick == len( options ) - 1 )
+        row["builtin"] += int( default == len( options ) - 1 )
+    return counts
+
+
 def builtin_agreement( records: list[dict], picks: list[int] ) -> dict:
     """Per query kind the share of records whose pick is the built-in AI's option in the record's view (count in
     brackets; records whose built-in option is not among the options are left out)."""
@@ -669,12 +708,9 @@ def main() -> None:
     parser.add_argument( "--game-grpo-values", nargs="*", default=[], help="strategy_game_grpo.py values files (a frozen critic): an "
                          "answer is credited with what its game gained after its day (actor-critic), not with the whole game" )
     parser.add_argument( "--game-grpo-lambda", type=float, default=1.0, help="GAE lambda over the days with --game-grpo-values" )
-    parser.add_argument( "--game-grpo-reward-castles", type=float, default=0.0, help="castle term of the game rewards "
-                         "(strategy_game_grpo.game_reward): castles_k * log2(1 + castles at the end) added to every game's "
-                         "hero reward before the group centring — the student's build answers lose castles (diag_1119: "
-                         "d_str -1731 of -2206 on 2_on_2) and the hero-only reward cannot see that. The critic's values stay "
-                         "hero-only until a castle-aware critic (value-data --reward-castles, --value-scale 10) replaces them: "
-                         "the castle part then arrives with whole-game timing, which is exact for the centring" )
+    parser.add_argument( "--game-grpo-reward-castles", type=float, default=0.0, help="weight of log2(1 + final castle count)" )
+    parser.add_argument( "--game-grpo-castle-critic", action="store_true",
+                         help="use daily predictions trained with the same castle weight as the terminal reward" )
     parser.add_argument( "--game-grpo-view", choices=["full", "teacher", "student"], default="full",
                          help="the view of --game-grpo groups that do not record it (written before 2026-11-19): the view their "
                               "games were played in (collect --view; grpo1/grpo2 collectors: student)" )
@@ -755,6 +791,7 @@ def main() -> None:
     parser.add_argument( "--kl", type=float, default=0.1, help="pg: weight of KL(reference || policy)" )
     parser.add_argument( "--hero-rule", choices=["hero", "army", "mean"], default="mean",
                          help="pg: how the parts of --label hero make the advantage" )
+    parser.add_argument( "--search-temperature", type=float, default=0.0, help="soft search targets in SFT, zero for hard labels" )
     parser.add_argument( "--label-smoothing", type=float, default=0.0,
                          help="sft: keeps the policy from becoming certain of the built-in answer (an SFT model with "
                               "log p ~ -25 on the other options leaves DPO no room: its loss vanishes long before an "
@@ -789,7 +826,14 @@ def main() -> None:
     parser.add_argument( "--epoch-by", choices=["sft", "value", "jolt"], default="sft",
                          help="value: an epoch is one pass over the value states, the query batches cycle" )
     parser.add_argument( "--out", required=True )
+    parser.add_argument( "--training-seed", type=int, help="seed minibatch sampling and torch for paired experiments" )
     args = parser.parse_args()
+    if args.training_seed is not None:
+        random.seed( args.training_seed )
+        torch.manual_seed( args.training_seed )
+    if args.game_grpo_castle_critic and ( not args.game_grpo_values or not args.game_grpo_reward_castles ):
+        parser.error( "--game-grpo-castle-critic requires --game-grpo-values and nonzero --game-grpo-reward-castles" )
+    critic_castles = args.game_grpo_reward_castles if args.game_grpo_castle_critic else 0.0
     if not 0.0 < args.game_grpo_clip < 1.0:
         parser.error( "--game-grpo-clip must be between 0 and 1" )
 
@@ -820,7 +864,11 @@ def main() -> None:
         print( f"pg groups (queries with >= 2 scored options and some spread"
                f"{f'; mean gap > {args.min_z} SE' if args.min_z > 0 else ''}): {len( records )} of {total}" )
     if args.mode == "sft":
-        attach_history( records )  # the player's previous days and (built-in) answers in the game
+        # Sparse search labels already contain all earlier actions, including unsearched ones.
+        attach_history( [r for r in records if "search" not in r] )
+        for row in records:
+            if "search" in row and ( row.get( "view" ) != "student" or "history" not in row ):
+                raise ValueError( "search labels require student view and recorded history" )
     if "obj_vocab" not in model.config:
         model.config["obj_vocab"] = obj_vocab_of( records )
     obj_vocab = model.config["obj_vocab"]
@@ -924,13 +972,12 @@ def main() -> None:
 
     value_offsets = {path: 0 for path in args.game_grpo_values}
     if args.game_grpo_values:
-        strategy_game_grpo.read_new_values( args.game_grpo_values, value_offsets, game_values )
+        strategy_game_grpo.read_new_values( args.game_grpo_values, value_offsets, game_values, critic_castles )
         print( f"game grpo: critic values for {len( game_values )} groups (lambda {args.game_grpo_lambda}, re-read at every "
                f"refresh, groups from seed {args.game_grpo_values_min_seed})" )
     if args.game_grpo_reward_castles:
         print( f"game grpo reward castles: castles_k {args.game_grpo_reward_castles} * log2(1 + end-of-game castles) added to "
-               f"every game reward (strategy_game_grpo.game_reward); the critic values stay hero-only unless a castle-aware "
-               f"critic's values file is passed" )
+               f"every game reward, critic castle weight {critic_castles}" )
 
     def refresh_games() -> None:
         """Adds the groups written since the last call (complete lines only). With --game-grpo-keep-games the train
@@ -938,7 +985,7 @@ def main() -> None:
         import strategy_game_grpo
 
         if args.game_grpo_values:
-            strategy_game_grpo.read_new_values( args.game_grpo_values, value_offsets, game_values )
+            strategy_game_grpo.read_new_values( args.game_grpo_values, value_offsets, game_values, critic_castles )
         for path in args.game_grpo:
             try:
                 game_file = open( path, "rb" )
@@ -973,7 +1020,8 @@ def main() -> None:
                     values = game_values.get( strategy_game_grpo.group_key( group ) ) if game_values else None
                     records = strategy_game_grpo.group_records( group, args.game_grpo_eps, values, args.game_grpo_lambda,
                                                                 args.game_grpo_aux_weight, game_aux, args.game_grpo_view,
-                                                                args.game_grpo_reward_castles, compact_history=True )
+                                                                args.game_grpo_reward_castles, compact_history=True,
+                                                                castle_critic=args.game_grpo_castle_critic )
                     if group["seed"] % 10 == 0:
                         game_val.extend( records )
                     elif args.game_grpo_keep_games:
@@ -1135,6 +1183,8 @@ def main() -> None:
                 picks = [int( lp[row].argmax() ) for lp, start in zip( lps, range( 0, len( game_val ), args.batch ) )
                          for row in range( len( game_val[start:start + args.batch] ) )]
                 text += f", argmax == built-in {json.dumps( builtin_agreement( game_val, picks ) )}"
+                if skips := student_skips( game_val, picks ):
+                    text += f", skip counts {json.dumps( skips )}"
         if args.jolt_games or args.jolt_battles:
             import jolt
 
@@ -1212,7 +1262,10 @@ def main() -> None:
                     loss = torch.zeros( (), device=device )  # this step without the strategic query batch
                 elif args.mode == "sft":
                     def sft_fn( m, part, d ):
-                        return smoothed_nll( option_log_probs( m, part, obj_vocab ), [r["target"] for r in part], args.label_smoothing )
+                        probs = option_log_probs( m, part, obj_vocab )
+                        if args.search_temperature:
+                            return search_nll( probs, part, args.search_temperature )
+                        return smoothed_nll( probs, [r["target"] for r in part], args.label_smoothing )
 
                     pending, step_value = micro_step( model, chunk, sft_fn, 1.0, args.micro, device )
                     loss = pending if pending is not None else torch.zeros( (), device=device )

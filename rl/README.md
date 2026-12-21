@@ -315,3 +315,139 @@ echo '{"op":"quit"}' | FHEROES2_BATTLE_SERVER=1 ./fheroes2
 # python side:
 python3 rl/selfplay.py --battles 16 --sims 32 --out rl/data
 ```
+
+### Shared strategic value with castle ownership
+
+Use one strategic value for every decision type. To isolate changes, first keep the
+existing position encoding and compare the daily critic against the hero-only
+critic on identical seeds. Then repeat with `FHEROES2_CASTLE_FEATURES=1` in
+every process (collection, training, scoring and evaluation). This opt-in
+setting is external to the checkpoint. It adds eight features in the padding
+of current and historical kingdom tokens, without changing token width.
+Distances use Chebyshev tiles to visible heroes and ignore travel costs.
+
+1. Add `--reward-castles 1` to `strategy_game_grpo.py value-data`. Train
+   the unified critic with `train_strategy_net.py sft --value-data FILE
+   --value-label hero --value-scale 10` and the usual model, SFT and output arguments.
+2. Run `strategy_game_grpo.py values` with that frozen checkpoint,
+   `--scale 10 --reward-castles 1` and a fresh output file. The weight
+   declares how the checkpoint was trained. Old prediction files imply zero.
+3. Add `--game-grpo-values FILE --game-grpo-reward-castles 1
+   --game-grpo-castle-critic` to actor training. The terminal reward and
+   daily predictions now use the same units. For the hero-only baseline,
+   omit the last switch and supply hero-only predictions. Use
+   `game_grpo_signal.py --reward-castles 1` with the combined critic.
+4. Add `--castle-trace` to `play_vs_builtin.py`. Each pair includes
+   `castles_agent` and `castles_control`. Times are first observations,
+   including mid-turn queries. A capture reversed between observations
+   can be missed. Loss details describe the previous snapshot, with
+   rivals from the start of the turn. Garrison excludes visiting heroes.
+   Initial holdings have unknown acquisition dates. Daily gold is a
+   balance. The final count minus the last observed count is `unobserved_net`.
+
+### Sequential strategic experiments
+
+Run from the repository root with the Release binary. Copy
+[the example](strategy_experiment.example.json) to a local JSON file,
+set `model` to an existing **frozen** unified checkpoint and choose a new
+`out` directory. The example checkpoint path is illustrative. For fresh
+data set `groups` and `sft` to one file each directly inside that directory.
+With existing data, use lists of files and skip `prepare`. Use student-view
+groups with distinct (map, seed, color) keys. To test all new features,
+collect after rebuilding the engine. A seed ending in zero supplies held-out
+GRPO decisions. Keep evaluation seeds separate from all datasets and from
+previous model selection.
+
+```sh
+cfg=rl/data/my_experiment.json
+python=rl/.venv/bin/python
+"$python" rl/strategy_experiment.py "$cfg" prepare --dry-run
+"$python" rl/strategy_experiment.py "$cfg" prepare
+"$python" rl/strategy_experiment.py "$cfg" base
+"$python" rl/strategy_experiment.py "$cfg" legacy
+"$python" rl/strategy_experiment.py "$cfg" daily
+"$python" rl/strategy_experiment.py "$cfg" defense
+"$python" rl/strategy_experiment.py "$cfg" spatial
+"$python" rl/strategy_experiment.py "$cfg" search
+"$python" rl/strategy_experiment.py "$cfg" report
+```
+
+| Stage | Change being tested |
+| --- | --- |
+| base | Evaluate the starting checkpoint in student view. |
+| legacy | Train a hero-only critic. Give all decisions the same centered castle bonus within a game. |
+| daily | Train the critic on the combined reward and use that reward for daily advantages. |
+| defense | Add shared castle defense features to daily and current positions. |
+| spatial | Add income, visible sectors, target reach over three turns and distances to visible objectives. |
+| search | Use the frozen spatial actor and critic to evaluate candidate targets by replay. |
+
+Use `all` after preparation to run the six stages sequentially. `--dry-run`
+prints commands. Completed steps have a `.done` marker. Repeating a stage
+skips these steps. Inputs are checked by file size and modification time
+against `manifest.json`. Use a new output directory after changing inputs,
+code or the evaluation protocol. Preparation refuses to overwrite data.
+Use one runner at a time. Each step writes a log inside its stage directory.
+
+The four training variants start independently from the same model with
+the same random seed, group files, SFT data, value scale (10) and castle
+reward weight (1 for the actor). Training uses fixed collected groups,
+without online refresh. This is a controlled comparison, not a reconstruction
+of a historical server run. The runner sets `FHEROES2_CASTLE_FEATURES` and
+`FHEROES2_SPATIAL_FEATURES` for all processes of each stage. The latter
+uses `turn_context.income` (current recurring income, in resource order,
+excluding one-off events) and `visible` (16 visible tile counts, row-major
+4×4 sectors). Position features use Chebyshev distances. Target reach
+uses the engine's candidate movement cost and estimated future movement
+points. Missing observations in old records are padded with zeros.
+
+By default all colors on each map play once per evaluation seed. For a
+short run, `colors` can be a comma-separated list or a map from each map
+filename to such a list. The built-in AI plays battles in all stages.
+Lookahead in `play_vs_builtin.py` requires `--strategy net --battle planner
+--search-critic FILE`. It replays the seed for the first `--search-limit`
+eligible target decisions (default 1), tries up to `--search-width` candidates
+(default 3), and plays greedy continuations until the start of the player's
+turn `--search-days` days later (default 2). It checks the player's query
+prefix, including the branching query, before applying each replayed index.
+A divergence stops the run. Only one replica runs beside the original game.
+The critic cannot see future decisions. Terminal wins and losses outrank
+all nonterminal values. Replaying from day one makes late searches costly.
+
+Read `report.md` and `report.json` in the output directory. Both compare
+each stage to the built-in AI and to its immediate predecessor if present.
+Rows match by seed and color per map. Confidence intervals resample seed
+means, keeping colors together. JSON also includes actual decision counts,
+agreement with the default, explicit skips, and the number of searched and
+changed targets. Castle counts include towns. Gains and losses refer to
+observed transitions. Inspect `unobserved_net` in the per-map pair files
+for changes after the final snapshot.
+
+### Search over building and hiring, then policy distillation
+
+From a completed spatial experiment with the paired Search-10 results in
+`search_budget/search-10`, run the following command from the repo root.
+
+```sh
+rl/.venv/bin/python rl/strategy_distill.py experiment.json --out economy_run --seeds 190101-190148
+```
+
+The runner uses the same spatial actor and frozen value model throughout.
+Each game allows up to ten target searches, five build searches and five hire
+searches. Each compares up to three options two days ahead. Build and hire
+always include the explicit skip. Army budgets remain greedy. For individual
+runs add `--search-build-limit 5 --search-hire-limit 5` to the student-view
+search command in `play_vs_builtin.py`. Both default to zero.
+
+Collection uses one rotating player per new seed on the training map.
+`--search-labels FILE` records each main-line search, including scores and
+the exact student history before the action. The runner omits ties and
+fine-tunes the spatial actor for one epoch by cross-entropy on the best
+searched option. The regular training split holds out whole seeds. The
+teacher's choices are estimates from the critic, not guaranteed improvements.
+
+The student plays without search. The economic search arm uses the original
+actor. Both are paired against the same controls, Spatial and Search-10.
+The search comparison changes both the kinds searched and the total budget.
+See `report.json` for decision counts, skips and overrides and `report.md`
+for paired results by map. Repeat the command with unchanged inputs to resume
+at seed boundaries. Use a fresh output directory for a changed protocol.

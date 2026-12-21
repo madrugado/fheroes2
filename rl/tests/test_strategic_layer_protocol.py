@@ -145,3 +145,16 @@ def test_explicit_answers_equal_to_the_build_hint_replay_the_builtin_game_on_a_w
         explicit, skip = game( Explicit(), seed ), game( builtin_policy, seed )
         assert explicit[1] == skip[1]
         assert explicit[0].get( "results" ) == skip[0].get( "results" )
+
+
+def test_turn_context_contains_income_and_visible_sector_counts():
+    env = StrategyEnv( binary=BINARY, map_name=MAP_NAME, days=1, seed=SEED )
+    try:
+        assert env.run( builtin_policy )
+        ctx = env.last_turn_context
+    finally:
+        env.close()
+    assert len( ctx["income"] ) == 7
+    assert len( ctx["visible"] ) == 16
+    assert 0 < sum( ctx["visible"] ) <= ctx["w"] ** 2
+    assert all( 0 <= n <= ( ( ctx["w"] + 3 ) // 4 ) ** 2 for n in ctx["visible"] )

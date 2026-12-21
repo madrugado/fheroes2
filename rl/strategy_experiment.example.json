@@ -1,0 +1,21 @@
+{
+  "out": "rl/data/castle_ablation",
+  "model": "rl/models/unified_200m_grpo3clip_1127_eval.pt",
+  "sft": ["rl/data/castle_ablation/sft.jsonl"],
+  "groups": ["rl/data/castle_ablation/groups.jsonl"],
+  "train_map": "2_on_2.mp2",
+  "train_colors": "Blue,Green,Red,Yellow",
+  "train_seeds": "81101-81140",
+  "group": 4,
+  "maps": ["2_on_2.mp2", "ArabianN.mp2", "Explorat.mp2"],
+  "seeds": "91201-91224",
+  "days": 30,
+  "batch": 4,
+  "epochs": 1,
+  "lr": 0.00001,
+  "lambda": 0.8,
+  "training_seed": 7,
+  "search_days": 2,
+  "search_width": 3,
+  "search_limit": 1
+}

@@ -11,11 +11,16 @@ import json
 import os
 import select
 import subprocess
+import sys
 import time
 
 import pytest
 
 REPO_ROOT = os.path.dirname( os.path.dirname( os.path.dirname( os.path.abspath( __file__ ) ) ) )
+sys.path.insert( 0, os.path.join( REPO_ROOT, "rl" ) )
+
+from engine_bridge import headless_env  # noqa: E402
+
 BINARY = os.path.join( REPO_ROOT, "fheroes2" )
 MAP_NAME = "Arena.mp2"
 DAYS = 5
@@ -27,7 +32,7 @@ def run_agent_session( decide ):
     """Runs one playtest; `decide(state_event)` must return the reply operation dict.
 
     Returns (events, replies_sent, fallbacks)."""
-    env = dict( os.environ )
+    env = headless_env( dict( os.environ ) )
     env.update( {
         "FHEROES2_BATTLE_AGENT": "1",
         "FHEROES2_AUTO_PLAYTEST": "1",
@@ -182,9 +187,6 @@ def test_mcts_replica_stays_synced_in_hero_battles():
     restored from their save-game serialization — and mirrors every move; in all searchable
     battles (no castle/town on the tile) it must stay in sync with the real battle. Before the
     commander replication, hero battles desynced after the first hit (skills, morale, luck)."""
-    import sys
-
-    sys.path.insert( 0, os.path.join( REPO_ROOT, "rl" ) )
     import battle_agent
 
     runner = battle_agent.BattleAgentRunner( BINARY, MAP_NAME, 8, 1, "mcts", sims=2,

@@ -378,9 +378,17 @@ namespace
         out << ",\"rcastles\":[";
         bool first = true;
         const int32_t size = world.w() * world.h();
+        // Visible tile counts in a 4x4 grid. No information about objects under fog.
+        int32_t visible[16]{};
         for ( int32_t index = 0; index < size; ++index ) {
+            if ( world.getTile( index ).isFog( ourColor ) ) {
+                continue;
+            }
+            const int32_t x = index % world.w();
+            const int32_t y = index / world.w();
+            ++visible[4 * ( 4 * y / world.h() ) + 4 * x / world.w()];
             const Castle * castle = world.getCastleEntrance( Maps::GetPoint( index ) );
-            if ( castle == nullptr || castle->GetIndex() != index || castle->isFriends( ourColor ) || world.getTile( index ).isFog( ourColor ) ) {
+            if ( castle == nullptr || castle->GetIndex() != index || castle->isFriends( ourColor ) ) {
                 continue;
             }
             ArmyView view = ArmyView::UNKNOWN;
@@ -398,6 +406,10 @@ namespace
             first = false;
             const double estimate = writeArmy( out, castle->GetArmy(), view );
             out << ",\"est\":" << static_cast<int64_t>( estimate ) << '}';
+        }
+        out << "],\"visible\":[";
+        for ( int i = 0; i < 16; ++i ) {
+            out << ( i == 0 ? "" : "," ) << visible[i];
         }
         out << ']';
     }
@@ -547,6 +559,7 @@ void AIDecision::sendTurnContext( const Kingdom & kingdom )
     // Day of the week (1-7; creatures grow on day 1) and the week.
     out << ",\"wd\":" << world.GetDay() << ",\"wk\":" << world.GetWeek() << ',';
     writeOwnState( out, kingdom );
+    writeFunds( out, "income", kingdom.GetIncome() );
 
     writeVisibleRivals( out, kingdom );
     writeVisibleCastles( out, kingdom );
