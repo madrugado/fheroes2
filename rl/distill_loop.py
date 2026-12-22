@@ -186,6 +186,25 @@ def streak( decisions ):
     return count
 
 
+def duel( root, n, parent, candidate ):
+    from unified_duel import benchmark
+
+    def log( event, **fields ):
+        record( root, event, round=n, stage="duel", **fields )
+
+    start = 300000 + 100 * n + 80
+    seeds = list( range( start, start + 4 ) )
+    folder = root / f"round-{n:05d}" / "duels"
+    log( "duel_started", parent=parent, candidate=candidate, seeds=seeds, days=60, map="2kings.mp2" )
+    try:
+        result = benchmark( folder, parent, candidate, seeds, 60, log )
+        ( folder / "report.json" ).write_text( json.dumps( result, indent=2 ) )
+        log( "duel_completed", **result )
+    except BaseException as exc:
+        log( "failed", error=repr( exc ) )
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser( description=__doc__ )
     parser.add_argument( "config", type=Path )
@@ -195,6 +214,7 @@ def main():
     parser.add_argument( "--rounds", type=int, default=0, help="total rounds, zero runs until STOP" )
     parser.add_argument( "--patience", type=int, default=3, help="pause after this many consecutive rejections, zero disables" )
     parser.add_argument( "--plan-critic", action="store_true", help="enable periodic critic refresh in this registry" )
+    parser.add_argument( "--duels", action="store_true", help="enable mirrored whole-game checks including earlier rounds" )
     parser.add_argument( "--register-only", action="store_true" )
     parser.add_argument( "--plan-fallbacks", action="store_true", help="register H2, H4, H6 for future plateaus" )
     args = parser.parse_args()
@@ -242,8 +262,16 @@ def main():
             record( root, "blocked", reason="previous evaluation incomplete" )
             parser.error( "previous evaluation incomplete" )
         decisions = [e for e in events if e["event"] == "decision"]
-        if decisions:
-            best = Path( decisions[-1]["best"] )
+        enabled = any( e["event"] == "duel_plan" for e in events )
+        if args.duels and not enabled:
+            record( root, "duel_plan", games=8, days=60, map="2kings.mp2", promotion_gate=False )
+            enabled = True
+        completed = {e["round"] for e in events if e["event"] == "duel_completed"}
+        for decision in decisions:
+            number = decision["round"]
+            if enabled and number not in completed and not ( root / "STOP" ).exists():
+                duel( root, number, best, root / f"round-{number:05d}" / "student.pt" )
+            best = Path( decision["best"] )
         critic = Path( cfg["out"] ) / "spatial/critic.pt"
         if decisions:
             critic = Path( decisions[-1].get( "best_critic", critic ) )
@@ -263,6 +291,8 @@ def main():
             if updates:
                 run_cfg["critic_colors"] = updates[-1]["colors"]
             winner, critic = cycle( run_cfg, root, n, best, args.setups )
+            if enabled and not ( root / "STOP" ).exists():
+                duel( root, n, best, root / f"round-{n:05d}" / "student.pt" )
             decisions.append( dict( trial=trial, promote=winner != best ) )
             best = winner
             n += 1
