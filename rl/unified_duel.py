@@ -5,7 +5,7 @@ from pathlib import Path
 
 from battle_agent import COLOR_VALUES
 from game_agent import GameAgent
-from strategy_bench import player_stats
+from strategy_bench import player_stats, sign_test_p
 from strategy_net import NetStrategyPolicy
 from strategy_policies import PerColor
 
@@ -59,9 +59,21 @@ def play( players, seed, days ):
     return stats
 
 
+def summarize_duels( results ):
+    if not results or len( results ) % 2 or any( x not in ( -1, 0, 1 ) for x in results ):
+        raise ValueError( "expected complete mirrored games" )
+    pairs = [a + b for a, b in zip( results[::2], results[1::2] )]
+    better = sum( p > 0 for p in pairs )
+    worse = sum( p < 0 for p in pairs )
+    return dict( games=len( results ), wins=results.count( 1 ), losses=results.count( -1 ), ties=results.count( 0 ),
+                 better_pairs=better, worse_pairs=worse, sign_p=sign_test_p( better, worse ) )
+
+
 def benchmark( folder, parent, candidate, seeds, days, log ):
     import torch
 
+    if len( set( seeds ) ) != len( seeds ):
+        raise ValueError( "duplicate duel seed" )
     folder.mkdir( parents=True, exist_ok=True )
     models = [NetStrategyPolicy( str( path ), view="student" ) for path in ( candidate, parent )]
     results = []
@@ -83,4 +95,4 @@ def benchmark( folder, parent, candidate, seeds, days, log ):
                     tmp.replace( path )
                     log( "duel_game", **row )
                 results.append( row["result"] )
-    return dict( games=len( results ), wins=results.count( 1 ), losses=results.count( -1 ), ties=results.count( 0 ) )
+    return summarize_duels( results )

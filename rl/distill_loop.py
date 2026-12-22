@@ -80,6 +80,21 @@ def decide( old, new, gates, seeds ):
                  parent=parent, candidate=candidate, by_map=stats, battles=gates )
 
 
+def apply_duel_gate( result, direct ):
+    """Require a non-losing series. Allow a clear paired win within fixed regression limits."""
+    if direct["games"] != 32:
+        raise ValueError( "incomplete duel series" )
+    old, new = result["battles"]
+    strong = ( direct["wins"] > direct["losses"] and direct["better_pairs"] > direct["worse_pairs"]
+               and direct["sign_p"] < 0.05 )
+    safe = ( result["ci95"][1] >= 0 and result["delta"] >= -0.02
+             and result["candidate"]["wins"] >= result["parent"]["wins"] - 2
+             and round( new["wins"] * new["pairs"] ) >= round( old["wins"] * old["pairs"] ) - 1 )
+    standard = all( result["checks"].values() ) and direct["wins"] >= direct["losses"]
+    result.update( duels=direct, strong_duel=strong, within_limits=safe, promote=standard or ( strong and safe ),
+                   route="standard" if standard else "duel" if strong and safe else "reject" )
+
+
 TRIALS = ( "H2", "H4", "H6" )
 
 
@@ -167,6 +182,10 @@ def cycle( cfg, root, n, best, setups ):
             log( "completed_stage", **summary( sum( maps.values(), [] ) ) )
         stage = "decision"
         result = decide( *games, gates, test )
+        if cfg.get( "duels" ):
+            stage = "duel"
+            apply_duel_gate( result, duel( root, n, best, candidate ) )
+            stage = "decision"
         winner = candidate if result["promote"] else best
         result.update( teacher_critic=str( critic ), best_critic=str( critic if result["promote"] else parent_critic ) )
         ( dest / "report.json" ).write_text( json.dumps( result, indent=2 ) )
@@ -193,16 +212,41 @@ def duel( root, n, parent, candidate ):
         record( root, event, round=n, stage="duel", **fields )
 
     start = 300000 + 100 * n + 80
-    seeds = list( range( start, start + 4 ) )
+    seeds = list( range( start, start + 16 ) )
     folder = root / f"round-{n:05d}" / "duels"
     log( "duel_started", parent=parent, candidate=candidate, seeds=seeds, days=60, map="2kings.mp2" )
     try:
         result = benchmark( folder, parent, candidate, seeds, 60, log )
         ( folder / "report.json" ).write_text( json.dumps( result, indent=2 ) )
         log( "duel_completed", **result )
+        return result
     except BaseException as exc:
         log( "failed", error=repr( exc ) )
         raise
+
+
+def update_duels( root, initial, decisions, events, review ):
+    """Extend past series without rewriting ancestry. Only the last pre-upgrade round can change."""
+    done = {e["round"]: e for e in events if e["event"] == "duel_completed" and e["games"] == 32}
+    reviewed = {e["round"]: e for e in events if e["event"] == "duel_review"}
+    for i in reversed( range( len( decisions ) ) ):
+        n = i + 1
+        if n in reviewed:
+            decisions[i] = reviewed[n]
+            continue
+        parent = Path( decisions[i-1]["best"] ) if i else initial
+        candidate = root / f"round-{n:05d}" / "student.pt"
+        direct = done.get( n ) or duel( root, n, parent, candidate )
+        if n != review or n != len( decisions ) or "duels" in decisions[i]:
+            continue
+        result = {k: v for k, v in decisions[i].items() if k not in ( "event", "utc" )}
+        apply_duel_gate( result, direct )
+        result["best"] = str( candidate if result["promote"] else parent )
+        result["best_critic"] = result["teacher_critic"] if result["promote"] else decisions[i-1]["best_critic"] if i else next(
+            e["parent_critic"] for e in events if e["event"] == "started" and e["round"] == n )
+        ( candidate.parent / "review.json" ).write_text( json.dumps( result, indent=2 ) )
+        record( root, "duel_review", **result )
+        decisions[i] = result
 
 
 def main():
@@ -262,16 +306,17 @@ def main():
             record( root, "blocked", reason="previous evaluation incomplete" )
             parser.error( "previous evaluation incomplete" )
         decisions = [e for e in events if e["event"] == "decision"]
-        enabled = any( e["event"] == "duel_plan" for e in events )
-        if args.duels and not enabled:
-            record( root, "duel_plan", games=8, days=60, map="2kings.mp2", promotion_gate=False )
-            enabled = True
-        completed = {e["round"] for e in events if e["event"] == "duel_completed"}
-        for decision in decisions:
-            number = decision["round"]
-            if enabled and number not in completed and not ( root / "STOP" ).exists():
-                duel( root, number, best, root / f"round-{number:05d}" / "student.pt" )
-            best = Path( decision["best"] )
+        plans = [e for e in events if e["event"] == "duel_plan"]
+        enabled = args.duels or bool( plans )
+        if enabled and ( not plans or plans[-1]["games"] != 32 ):
+            plan = dict( games=32, days=60, map="2kings.mp2", promotion_gate=True,
+                         review=len( decisions ) if plans else 0 )
+            record( root, "duel_plan", **plan )
+            plans.append( plan )
+        if enabled and not ( root / "STOP" ).exists():
+            update_duels( root, best, decisions, events, plans[-1].get( "review", 0 ) )
+        if decisions:
+            best = Path( decisions[-1]["best"] )
         critic = Path( cfg["out"] ) / "spatial/critic.pt"
         if decisions:
             critic = Path( decisions[-1].get( "best_critic", critic ) )
@@ -288,11 +333,10 @@ def main():
             settings = recipe( cfg, args.source, active + ( [trial] if trial else [] ) )
             run_cfg = dict( cfg, trial=trial, recipe=settings, **settings )
             run_cfg["parent_critic"] = critic
+            run_cfg["duels"] = enabled
             if updates:
                 run_cfg["critic_colors"] = updates[-1]["colors"]
             winner, critic = cycle( run_cfg, root, n, best, args.setups )
-            if enabled and not ( root / "STOP" ).exists():
-                duel( root, n, best, root / f"round-{n:05d}" / "student.pt" )
             decisions.append( dict( trial=trial, promote=winner != best ) )
             best = winner
             n += 1
