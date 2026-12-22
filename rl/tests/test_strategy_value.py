@@ -127,3 +127,13 @@ def test_value_tokens_decode_history_answers_in_the_trajectory_view():
     trajectory = {"days": [{"t": 3}, {"t": 4}], "view": "student", "decisions": [dict( decision, ctx=0 )]}
     context, hist = strategy_value.state_history( trajectory, 1 )
     assert hist["decisions"][0]["answer"] == 0 and context == {"t": 4}
+
+
+def test_constant_day_bucket_keeps_mse( monkeypatch ):
+    monkeypatch.setattr( strategy_value, "values", lambda model, chunk, vocab: torch.arange( len( chunk ) ).float() )
+    states = [( {"days": [{"t": day}], "final": target}, 0 ) for day, target in [(1, 0), (2, 0), (3, 0), (26, 1)] ]
+    report = strategy_value.evaluate( torch.nn.Identity(), states, [], 4, 0 )
+    assert report["corr"] > 0
+    assert report["days 1-10"]["corr"] is None
+    assert report["days 1-10"]["mse"] == 1.6667
+    assert strategy_value.evaluate( torch.nn.Identity(), states[:3], [], 4, 0 )["corr"] is None

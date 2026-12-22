@@ -215,15 +215,20 @@ def evaluate( model, states: list[tuple[dict, int]], obj_vocab: list[int], batch
             predictions += values( model, chunk, obj_vocab ).tolist()
             targets += [trajectory["final"] for trajectory, _ in chunk]
             days += [materialized( trajectory )["days"][index].get( "t", 0 ) for trajectory, index in chunk]
+    def correlation( x, y ):
+        if len( set( x ) ) < 2 or len( set( y ) ) < 2:
+            return None
+        return round( statistics.correlation( x, y ), 4 )
+
     report = {"states": len( targets ),
               "mse": statistics.fmean( ( p - t ) ** 2 for p, t in zip( predictions, targets ) ),
               "mse_of_the_mean": statistics.fmean( ( mean_target - t ) ** 2 for t in targets ),
-              "corr": statistics.correlation( predictions, targets ) if len( set( predictions ) ) > 1 else 0.0}
+              "corr": correlation( predictions, targets )}
     for name, low, high in ( ( "days 1-10", 1, 10 ), ( "days 11-25", 11, 25 ), ( "days 26+", 26, 10**6 ) ):
         rows = [( p, t ) for p, t, d in zip( predictions, targets, days ) if low <= d <= high]
-        if len( rows ) > 2 and len( {p for p, _ in rows} ) > 1:
+        if len( rows ) > 2:
             report[name] = {"n": len( rows ), "mse": round( statistics.fmean( ( p - t ) ** 2 for p, t in rows ), 4 ),
-                            "corr": round( statistics.correlation( [p for p, _ in rows], [t for _, t in rows] ), 4 )}
+                            "corr": correlation( [p for p, _ in rows], [t for _, t in rows] )}
     return {k: round( v, 4 ) if isinstance( v, float ) else v for k, v in report.items()}
 
 
