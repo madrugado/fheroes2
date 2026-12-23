@@ -70,7 +70,7 @@ def refresh( cfg, folder, actor, parent, start, colors, log ):
                                 "--seeds", f"{seeds[0]}-{seeds[-1]}", "--group", 2, "--rng-seed", seeds[0],
                                 "--threads", 2, "--plan", cfg.get( "plan", "" ), "--no-rng-streams", "--out", group] )
     run_step( folder, "labels", ["rl/strategy_game_grpo.py", "value-data", "--data", *groups,
-                                 "--reward-castles", 1, "--out", folder / "labels.jsonl"] )
+                                 "--reward-castles", cfg.get( "reward_castles", 1 ), "--out", folder / "labels.jsonl"] )
     held = split_labels( folder, expected )
     candidate = folder / "critic.pt"
     log( "critic_train", parent=parent, candidate=candidate, lr=5e-6, epochs=1, batch=4, held_games=len( held ) )

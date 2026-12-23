@@ -156,11 +156,26 @@ def cycle( cfg, root, n, best, setups ):
                 collect( dict( cfg, out=str( dest ) ), dest, train )
                 with ( dest / "teacher.jsonl" ).open() as data:
                     log( "completed_stage", examples=sum( 1 for _ in data ) )
+                data = dest / "teacher.jsonl"
+                if cfg.get( "replay_paths" ):
+                    from research_variants import prepare
+                    stage = "replay"
+                    counts = prepare( [data], cfg["replay_paths"], dest / "mixed.jsonl", cfg.get( "min_margin", 0. ),
+                                      cfg.get( "replay_fraction", .25 ) )
+                    log( "completed_stage", **counts )
+                    data = dest / "mixed.jsonl"
                 stage = "train"
                 log( "started_stage" )
-                run_step( dest, "distill", ["rl/train_strategy_net.py", "sft", "--data", dest / "teacher.jsonl",
-                                            "--model", best, "--search-temperature", cfg.get( "temperature", 0 ), "--batch", 4, "--epochs", 1, "--training-seed", 7,
-                                            "--threads", 2, "--lr", 5e-6, "--out", candidate] )
+                joint = []
+                if cfg.get( "joint_value" ):
+                    labels = dest / "value/train.jsonl"
+                    if not labels.is_file():
+                        raise ValueError( "joint training requires critic training trajectories" )
+                    joint = ["--value-data", labels, "--value-label", "hero", "--value-scale", 10,
+                             "--value-weight", cfg.get( "joint_weight", .1 )]
+                run_step( dest, "distill", ["rl/train_strategy_net.py", "sft", "--data", data, *joint,
+                                            "--model", best, "--search-temperature", cfg.get( "temperature", 0 ), "--batch", 4, "--epochs", 1, "--training-seed", cfg.get( "training_seed", 7 ),
+                                            "--threads", 2, "--lr", cfg.get( "lr", 5e-6 ), "--out", candidate] )
                 log( "completed_stage", bytes=candidate.stat().st_size )
             stage = role + "_battle"
             log( "started_stage", model=model )
