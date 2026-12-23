@@ -157,6 +157,21 @@ def cycle( cfg, root, n, best, setups ):
                 with ( dest / "teacher.jsonl" ).open() as data:
                     log( "completed_stage", examples=sum( 1 for _ in data ) )
                 data = dest / "teacher.jsonl"
+                archive_values = None
+                if cfg.get( "archive_opponents" ):
+                    from research_archive import collect as collect_archive
+                    from research_confirm import confirm_file
+                    stage = "archive"
+                    def archive_log( event, **fields ):
+                        log( event, **fields )
+                    extra, archive_values = collect_archive( best, cfg["archive_opponents"],
+                        range( 700000 + 100*n, 700000 + 100*n + 8 ), 60, dest / "archive", archive_log )
+                if cfg.get( "confirm" ):
+                    from research_confirm import confirm_file
+                    stage = "confirm"
+                    confirmed = dest / "confirmed.jsonl"
+                    confirm_file( data, confirmed, best, log, plan=cfg.get( "plan", "" ) )
+                    data = confirmed
                 if cfg.get( "replay_paths" ):
                     from research_variants import prepare
                     stage = "replay"
@@ -173,6 +188,13 @@ def cycle( cfg, root, n, best, setups ):
                         raise ValueError( "joint training requires critic training trajectories" )
                     joint = ["--value-data", labels, "--value-label", "hero", "--value-scale", 10,
                              "--value-weight", cfg.get( "joint_weight", .1 )]
+                if archive_values:
+                    if joint:
+                        raise ValueError( "combine archive and critic trajectories before joint training" )
+                    joint = ["--value-data", archive_values, "--value-label", "hero", "--value-scale", 10,
+                             "--value-weight", .1]
+                    if extra.stat().st_size:
+                        joint += ["--sft-data", extra, "--sft-weight", .1]
                 run_step( dest, "distill", ["rl/train_strategy_net.py", "sft", "--data", data, *joint,
                                             "--model", best, "--search-temperature", cfg.get( "temperature", 0 ), "--batch", 4, "--epochs", 1, "--training-seed", cfg.get( "training_seed", 7 ),
                                             "--threads", 2, "--lr", cfg.get( "lr", 5e-6 ), "--out", candidate] )

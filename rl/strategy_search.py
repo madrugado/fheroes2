@@ -73,7 +73,7 @@ class SearchPolicy( NetStrategyPolicy ):
                 self.labels.append( {"map": self.args.map, "seed": self.seed, "n": len( self.prefix ), "kind": kind,
                                      "event": event, "context": self._contexts.get( self.color ), "view": self.view,
                                      "history": {key: list( items ) for key, items in history.items()},
-                                     "target": pick, "search": info} )
+                                     "target": pick, "search": info, "prefix": list( self.prefix )} )
         self.prefix.append( ( event, pick ) )
         return pick
 

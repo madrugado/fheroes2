@@ -927,7 +927,8 @@ def main() -> None:
         value_mean = sum( t["final"] for t, _ in value_train ) / max( len( value_train ), 1 )
         print( f"value: {len( value_train )} train / {len( value_val )} validation states (weight {args.value_weight})" )
 
-    sft_anchor = attach_history( load_jsonl( args.sft_data ) ) if args.mode in ( "dpo", "pg" ) and args.sft_data else []
+    sft_anchor = load_jsonl( args.sft_data ) if args.mode in ( "sft", "dpo", "pg" ) and args.sft_data else []
+    attach_history( [r for r in sft_anchor if "history" not in r] )
     if sft_anchor:
         print( f"sft anchor: {len( sft_anchor )} queries (weight {args.sft_weight})" )
 
