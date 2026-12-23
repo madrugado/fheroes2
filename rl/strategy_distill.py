@@ -72,6 +72,8 @@ def collect( cfg, dest, seeds ):
                 row = json.loads( line )
                 if row["seed"] != seed or row["event"]["p"] != color or row["map"] != name:
                     raise ValueError( "teacher game mismatch" )
+                if cfg.get( "losses_only" ) and rows[0]["won"] != -1:
+                    continue
                 if chosen_label( row ) and ( not cfg.get( "overrides_only" ) or row["target"] != row["search"]["greedy"] ):
                     counts[row["kind"]] += 1
                     overrides[row["kind"]] += int( row["target"] != row["search"]["greedy"] )

@@ -47,7 +47,7 @@ def main():
             log( "H13_result", results=archive )
             configs = variants( cfg, args.archive )
             configs["H8"] = dict( cfg, confirm=True )
-            configs["H9"] = dict( cfg, confirm=True, overrides_only=True )
+            configs["H9"] = dict( cfg, confirm=True, overrides_only=True, losses_only=True )
             configs["H13"] = dict( cfg, archive_opponents=args.opponents )
             for c in continuations():
                 configs["H15-" + str(c["training_seed"])] = dict( cfg, **c )
