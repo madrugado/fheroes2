@@ -79,7 +79,7 @@ class SearchPolicy( NetStrategyPolicy ):
 
     def branch_score( self, event, index, until ):
         import torch
-        from strategy_policies import ForColor
+        from strategy_policies import ForColor, PerColor
         from strategy_value import values
 
         # Share only models and content-addressed inference caches. The replay has its own history.
@@ -91,7 +91,16 @@ class SearchPolicy( NetStrategyPolicy ):
         plan = f"color={self.color},{self.args.plan}" if self.args.plan else None
         env = StrategyEnv( binary=self.args.binary, map_name=self.args.map, seed=self.seed, days=until, plan=plan )
         try:
-            games = env.run( ForColor( shadow, self.color ) )
+            opponent = getattr( self.args, "opponent_model", None )
+            if opponent:
+                from strategy_net import NetStrategyPolicy
+                from battle_agent import COLOR_VALUES
+                other = next( c for c in COLOR_VALUES if c != self.color and c in ("Blue", "Green") )
+                rival = NetStrategyPolicy( opponent, view="student" )
+                policy = PerColor( {self.color: shadow, other: rival} )
+            else:
+                policy = ForColor( shadow, self.color )
+            games = env.run( policy )
         finally:
             env.close()
         if not games or shadow.cursor != len( shadow.replay ):

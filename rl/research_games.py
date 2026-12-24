@@ -22,7 +22,9 @@ def match( candidate, opponent, critic, seed, color, days, depth=0 ):
     from strategy_search import SearchPolicy
 
     if depth:
-        policy = SearchPolicy( search_args( candidate, critic, "2kings.mp2", days, depth ), seed, color )
+        args = search_args( candidate, critic, "2kings.mp2", days, depth )
+        args.opponent_model = str( opponent )
+        policy = SearchPolicy( args, seed, color )
     else:
         policy = NetStrategyPolicy( str( candidate ), view="student" )
     rival = NetStrategyPolicy( str( opponent ), view="student" )
