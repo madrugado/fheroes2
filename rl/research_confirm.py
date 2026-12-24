@@ -1,7 +1,10 @@
 """Verify searched overrides by replaying the exact prefix to longer horizons."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
+import sqlite3
+import time
 
 from strategy_bench import player_stats
 from strategy_env import StrategyEnv
@@ -61,15 +64,57 @@ def verify( row, model, horizons=(30, 60), map_name="2kings.mp2", plan="" ):
 def confirm_file( source, destination, model, log, horizons=(30, 60), plan="" ):
     destination = Path( destination )
     tmp = destination.with_suffix( ".partial" )
-    count = accepted = 0
-    with Path( source ).open() as data, tmp.open( "w" ) as out:
+    digest = hashlib.sha256()
+    total = 0
+    with Path( source ).open( "rb" ) as data:
         for line in data:
-            row = json.loads( line )
-            count += 1
-            result = verify( row, model, horizons, row["map"], plan )
-            if result:
-                out.write( json.dumps( result, separators=(",", ":") ) + "\n" )
-                accepted += 1
+            digest.update( line )
+            total += 1
+    model_stat = Path( model ).stat()
+    settings = json.dumps( dict( source=digest.hexdigest(), model=str( Path( model ).resolve() ),
+                                 size=model_stat.st_size, modified=model_stat.st_mtime_ns,
+                                 horizons=list( horizons ), plan=plan ), sort_keys=True )
+    checkpoint = destination.with_suffix( ".sqlite" )
+    db = sqlite3.connect( checkpoint )
+    try:
+        db.execute( "CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY, settings TEXT NOT NULL)" )
+        db.execute( "CREATE TABLE IF NOT EXISTS results (number INTEGER PRIMARY KEY, result TEXT)" )
+        previous = db.execute( "SELECT settings FROM metadata WHERE id=1" ).fetchone()
+        if previous and previous[0] != settings:
+            raise ValueError( f"confirmation inputs changed, use a new destination: {checkpoint}" )
+        if not previous:
+            db.execute( "INSERT INTO metadata VALUES (1, ?)", ( settings, ) )
+            db.commit()
+        count, accepted = db.execute( "SELECT count(*), count(result) FROM results" ).fetchone()
+        resumed = count
+        started = last_log = time.monotonic()
+        log( "confirmation_started", examined=count, accepted=accepted, total=total,
+             checkpoint=str( checkpoint ), horizons=list( horizons ) )
+        with Path( source ).open() as data:
+            for number, line in enumerate( data ):
+                if number < resumed:
+                    continue
+                row = json.loads( line )
+                result = verify( row, model, horizons, row["map"], plan )
+                encoded = json.dumps( result, separators=(",", ":") ) if result else None
+                db.execute( "INSERT INTO results VALUES (?, ?)", ( number, encoded ) )
+                db.commit()
+                count += 1
+                accepted += int( result is not None )
+                now = time.monotonic()
+                if count == total or now - last_log >= 60 or count % 10 == 0:
+                    elapsed = now - started
+                    rate = ( count - resumed ) / elapsed if elapsed else 0
+                    log( "confirmation_progress", examined=count, total=total, accepted=accepted,
+                         percent=round( 100 * count / total, 1 ) if total else 100,
+                         elapsed_seconds=round( elapsed ),
+                         eta_seconds=round( ( total - count ) / rate ) if rate else None )
+                    last_log = now
+        with tmp.open( "w" ) as out:
+            for ( encoded, ) in db.execute( "SELECT result FROM results WHERE result IS NOT NULL ORDER BY number" ):
+                out.write( encoded + "\n" )
+    finally:
+        db.close()
     tmp.replace( destination )
     log( "confirmation_completed", examined=count, accepted=accepted, horizons=horizons )
     return accepted
