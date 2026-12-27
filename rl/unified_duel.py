@@ -13,12 +13,12 @@ COLORS = ( "Blue", "Green" )
 
 
 class DuelAgent( GameAgent ):
-    def __init__( self, players, seed, days ):
+    def __init__( self, players, seed, days, map_name="2kings.mp2" ):
         self.players = {COLOR_VALUES[c]: p.model for c, p in players.items()}
         self.moves = Counter()
         self.delegated = Counter()
         self.rejections = 0
-        super().__init__( strategy_policy=PerColor( players ), binary="./fheroes2", map_name="2kings.mp2",
+        super().__init__( strategy_policy=PerColor( players ), binary="./fheroes2", map_name=map_name,
                           days=days, playthroughs=1, policy="policy", model=players["Blue"].model, seed=seed,
                           extra_env={"FHEROES2_AUTO_PLAYTEST_SEED": str( seed )} )
 
@@ -40,10 +40,10 @@ class DuelAgent( GameAgent ):
         return action
 
 
-def play( players, seed, days ):
+def play( players, seed, days, map_name="2kings.mp2" ):
     for policy in players.values():
         policy.reset()
-    agent = DuelAgent( players, seed, days )
+    agent = DuelAgent( players, seed, days, map_name )
     try:
         games = agent.run()
     finally:
@@ -52,7 +52,7 @@ def play( players, seed, days ):
         raise RuntimeError( f"incomplete duel or rejected actions: {agent.rejections}" )
     stats = player_stats( games[0] )
     if set( stats ) != set( COLORS ):
-        raise ValueError( "wrong players on 2kings" )
+        raise ValueError( "expected Blue and Green" )
     for color, policy in players.items():
         stats[color].update( actions=agent.moves[COLOR_VALUES[color]], delegated=agent.delegated[COLOR_VALUES[color]],
                              decisions=len( policy.history( color )["decisions"] ) )
@@ -69,7 +69,7 @@ def summarize_duels( results ):
                  better_pairs=better, worse_pairs=worse, sign_p=sign_test_p( better, worse ) )
 
 
-def benchmark( folder, parent, candidate, seeds, days, log ):
+def benchmark( folder, parent, candidate, seeds, days, log, map_name=None ):
     import torch
 
     if len( set( seeds ) ) != len( seeds ):
@@ -82,12 +82,14 @@ def benchmark( folder, parent, candidate, seeds, days, log ):
             for colors in ( COLORS, COLORS[::-1] ):
                 path = folder / f"{seed}-{colors[0]}.json"
                 settings = dict( seed=seed, days=days, candidate=str( candidate ), parent=str( parent ), color=colors[0] )
+                if map_name:
+                    settings["map"] = map_name
                 if path.exists():
                     row = json.loads( path.read_text() )
                     if row["settings"] != settings:
                         raise ValueError( "duel inputs changed" )
                 else:
-                    stats = play( dict( zip( colors, models ) ), seed, days )
+                    stats = play( dict( zip( colors, models ) ), seed, days, **( {"map_name": map_name} if map_name else {} ) )
                     a, b = [stats[c]["outcome"] for c in colors]
                     row = dict( settings=settings, stats=stats, result=( a > b ) - ( a < b ) )
                     tmp = path.with_suffix( ".tmp" )

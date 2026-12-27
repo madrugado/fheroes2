@@ -25,30 +25,31 @@ class Player( SampleBranch ):
         return self.policy.history( color )
 
 
-def collect( root, parent, rivals, log ):
+def collect( root, parent, rivals, log, maps=("2kings.mp2",), days=60, groups=4, start=910001 ):
     policy = NetStrategyPolicy( str( parent ), view="student" )
     paths = []
     useful = 0
     for i, opponent in enumerate( rivals ):
         rival = NetStrategyPolicy( str( opponent ), view="student" )
-        for j in range( 4 ):
-            seed = 910001 + i * 4 + j
+        for j in range( groups ):
+            name = maps[(j // 2) % len(maps)]
+            seed = start + i * groups + j
             color, other = COLORS[::1 if j % 2 == 0 else -1]
             games = []
             for k in range( 4 ):
                 path = root / f"{seed}-{k}.json"
                 if not path.exists():
                     branch = Player( policy, color, 1.2, random.Random( 4 * seed + k ) )
-                    stats = play( {color: branch, other: rival}, seed, 60 )
+                    stats = play( {color: branch, other: rival}, seed, days, name )
                     outcome = stats[color]["outcome"]
                     game = dict( k=k, outcome=outcome, reward=outcome, castles=stats[color]["k"],
                                  days=branch.our_days, answers=branch.answers, greedy=branch.greedy_matches )
                     tmp = path.with_suffix( ".tmp" )
                     tmp.write_text( json.dumps( game ) )
                     tmp.replace( path )
-                    log( "game", seed=seed, color=color, opponent=str( opponent ), k=k, stats=stats )
+                    log( "game", map=name, seed=seed, color=color, opponent=str( opponent ), k=k, stats=stats )
                 games.append( json.loads( path.read_text() ) )
-            group = dict( seed=seed, map="2kings.mp2", color=color, games=games, view="student", opponent=str( opponent ) )
+            group = dict( seed=seed, map=name, color=color, games=games, view="student", opponent=str( opponent ) )
             if seed % 10 and group_records( group ):
                 useful += 1
             path = root / f"group-{seed}.json"
