@@ -70,8 +70,24 @@ def main():
     parser.add_argument( "--setups", required=True )
     parser.add_argument( "--out", type=Path, required=True )
     parser.add_argument( "--data", type=Path, nargs="+", required=True )
+    parser.add_argument( "--sweep", action="store_true", help="Run H16b through H16d sequentially" )
     args = parser.parse_args()
-    root = args.out
+    args.out.mkdir( exist_ok=True )
+    if not args.sweep:
+        run_variant( args, args.out, 5e-6, 1 )
+        return
+    for name, lr, epochs in ( ("H16b", 2.5e-5, 3), ("H16c", 5e-5, 3), ("H16d", 1e-4, 2) ):
+        root = args.out / name
+        record( args.out, "variant_started", variant=name, lr=lr, epochs=epochs )
+        try:
+            result = run_variant( args, root, lr, epochs )
+        except BaseException as exc:
+            record( args.out, "variant_failed", variant=name, error=repr(exc) )
+            raise
+        record( args.out, "variant_completed", variant=name, result=result )
+
+
+def run_variant( args, root, lr, epochs ):
     root.mkdir( exist_ok=True )
     os.environ.update( FHEROES2_CASTLE_FEATURES="1", FHEROES2_SPATIAL_FEATURES="1", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2" )
     cfg = json.loads( Path("experiment.json").read_text() )
@@ -82,15 +98,20 @@ def main():
     try:
         rows = pairs( args.data )
         inputs = {str(p): Path(p).stat().st_mtime_ns for p in [*args.data,args.parent,args.setups,"fheroes2","experiment.json"]}
+        if args.sweep:
+            inputs.update( lr=lr, epochs=epochs )
         manifest = root / "inputs.json"
         if manifest.exists() and json.loads( manifest.read_text() ) != inputs:
             raise ValueError( "changed inputs" )
+        report = root / "report.json"
+        if args.sweep and report.exists() and manifest.exists():
+            return json.loads( report.read_text() )
         manifest.write_text( json.dumps( inputs ) )
         data.write_text( "".join( json.dumps(r)+"\n" for r in rows ) )
-        log( "H16_started", inputs=inputs, pairs=len(rows), seeds=len({r["seed"] for r in rows}), lr=5e-6,
-             beta=.1, epochs=1, batch=4, training_seed=7 )
+        log( "H16_started", inputs=inputs, pairs=len(rows), seeds=len({r["seed"] for r in rows}), lr=lr,
+             beta=.1, epochs=epochs, batch=4, training_seed=7 )
         run_step( root, "train", ["rl/train_strategy_net.py","dpo","--model",args.parent,"--data",data,
-                                  "--epochs",1,"--batch",4,"--beta",.1,"--lr",5e-6,"--training-seed",7,
+                                  "--epochs",epochs,"--batch",4,"--beta",.1,"--lr",lr,"--training-seed",7,
                                   "--threads",2,"--out",candidate] )
         log( "trained", model=candidate )
         gates = [probe( args.parent, candidate, args.setups, log ), battle( candidate, args.setups, 40, 960001 )]
@@ -111,8 +132,11 @@ def main():
         result = decide( *games, gates, seeds )
         direct = benchmark( root/"duels", args.parent, candidate, list(range(960201,960217)), 90, log )
         apply_duel_gate( result, direct )
-        (root/"report.json").write_text(json.dumps(result, indent=2))
+        temporary = report.with_suffix(".tmp")
+        temporary.write_text(json.dumps(result, indent=2))
+        temporary.replace(report)
         log( "H16_completed", **result )
+        return result
     except BaseException as exc:
         log( "failed", error=repr(exc) )
         raise
