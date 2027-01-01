@@ -32,7 +32,7 @@ def utility( stats ):
     return 100 * stats["outcome"] + 2 * stats["k"] + min( stats["str"], 100000 ) / 100000
 
 
-def verify( row, model, horizons=(30, 60), map_name="2kings.mp2", plan="" ):
+def verify( row, model, horizons=(30, 60), map_name="2kings.mp2", plan="", keep_all=False ):
     search = row["search"]
     pick, greedy = search["pick"], search["greedy"]
     if pick == greedy or "prefix" not in row:
@@ -54,7 +54,7 @@ def verify( row, model, horizons=(30, 60), map_name="2kings.mp2", plan="" ):
                 raise ValueError( "incomplete counterfactual replay" )
             values.append( utility( player_stats( games[0] )[color] ) )
         results.append( values[1] - values[0] )
-    if not all( gain > 0 for gain in results ):
+    if not keep_all and not all( gain > 0 for gain in results ):
         return None
     result = deepcopy( row )
     result["confirmation"] = dict( horizons=list( horizons ), gains=results, map=map_name )

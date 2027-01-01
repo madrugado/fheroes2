@@ -11,21 +11,35 @@ from strategy_bench import sign_test_p
 
 
 def main():
-    root = Path( sys.argv[1] )
+    args = sys.argv[1:]
+    reuse = None
+    if args[0] == "--higher-lr":
+        reuse = Path( args[1] )
+        args = args[2:]
+    lr = 1e-5 if reuse else 2.5e-6
+    root = Path( args[0] )
     root.mkdir( exist_ok=True )
-    parent, setups, *archive = sys.argv[2:]
+    parent, setups, *archive = args[1:]
     if len( archive ) != 3:
         raise ValueError( "expected parent, setups and three archive checkpoints" )
     maps = ["2kings.mp2", "Painless.mp2"]
     os.environ.update( FHEROES2_CASTLE_FEATURES="1", FHEROES2_SPATIAL_FEATURES="1", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2" )
     inputs = [parent, setups, *archive, "fheroes2", *["maps/" + m for m in maps]]
     settings = dict( files=[[p, Path(p).stat().st_mtime_ns] for p in inputs], days=90, games=256, rounds=2 )
+    if reuse:
+        if json.loads( (reuse / "inputs.json").read_text() ) != settings:
+            raise ValueError( "incompatible reference league" )
+        source = reuse / "1" / "groups.jsonl"
+        with source.open() as stream:
+            if sum( len(json.loads(line)["games"]) for line in stream ) != settings["games"]:
+                raise ValueError( "incomplete reference games" )
+        settings.update( rounds=1, lr=lr, source=str(source), modified=source.stat().st_mtime_ns )
     manifest = root / "inputs.json"
     if manifest.exists() and json.loads( manifest.read_text() ) != settings:
         raise ValueError( "league inputs changed" )
     manifest.write_text( json.dumps( settings ) )
     penalty = 0.
-    for n in (1, 2):
+    for n in range(1, settings["rounds"] + 1):
         folder = root / str(n)
         folder.mkdir( exist_ok=True )
         report = folder / "result.json"
@@ -48,7 +62,10 @@ def main():
         try:
             log( "started", parent=parent, archive=archive, maps=maps, **settings )
             start = 940001 + n * 1000
-            collect( folder, parent, [parent, *archive], log, maps, 90, 16, start )
+            if reuse:
+                shutil.copyfile( source, folder / "groups.jsonl" )
+            else:
+                collect( folder, parent, [parent, *archive], log, maps, 90, 16, start )
             reference = battle( parent, setups, 20, start+100 )
             log( "battle", model=parent, **reference )
             choices = []
@@ -73,7 +90,7 @@ def main():
                           "--data", "rl/data/castle_ablation/sft.jsonl", "--sft-every", 0, "--val-max", 32,
                           "--game-grpo", data, "--game-grpo-batch", 4, "--game-grpo-temperature", 1.2,
                           "--epoch-by", "jolt", "--jolt-epoch-steps", 120, "--epochs", 1, "--threads", 2,
-                          "--training-seed", 7, "--lr", 2.5e-6, "--out", model] )
+                          "--training-seed", 7, "--lr", lr, "--out", model] )
                 gate = battle( model, setups, 20, start+100 )
                 log( "battle", model=model, **gate )
                 results = []
